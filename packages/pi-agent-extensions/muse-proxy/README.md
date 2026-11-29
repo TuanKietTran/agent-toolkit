@@ -21,6 +21,10 @@ First match wins:
 `PI_MUSE_PROXY_MAX_CHARS` (default 15000) caps one request; keep it at or below
 the proxy's `max_message_chars` (16000 by default).
 
+`PI_MUSE_PROXY_MAX_RECOVERIES` (default 4, `0` turns it off, values above 10 are
+capped at 10) is how many times one turn may nudge or re-arm Muse before giving
+up; see [Recovery](#recovery-when-muse-stops-following-the-work).
+
 The key is the proxy's own `api_key` from `proxy.toml`, not a Muse credential.
 
 ## Behaviour and limits
@@ -40,6 +44,39 @@ The key is the proxy's own `api_key` from `proxy.toml`, not a Muse credential.
   the brain for your laptop, but nothing enforces it: a question that needs no
   tool is simply answered. Without active tools the provider falls back to
   plain chat.
+- **Recovery when Muse stops following the work.** Muse can say it cannot run
+  commands, chat in prose mid-task, repeat itself, go quiet, drop the connection
+  or get stuck on a long run. Every reply is checked (`recovery.ts`); a healthy
+  one costs nothing extra, and plain prose that answers a question needing no tool
+  is left alone. Otherwise the turn walks a ladder instead of failing:
+  1. **Nudge** in the same chat: a short reminder of the protocol with one
+     concrete `@@RUN` example for a tool that exists.
+  2. **Re-arm**: a new Muse chat that opens with the protocol, your original task
+     (and your latest message if it differs, such as a bare "continue"), a digest
+     of the last 8 steps (one line each with OK/ERR and the result clipped to 300
+     characters), the files touched and the working directory, the newest OUTPUT
+     (up to 1200 characters) and "Continue from here with the next step". The
+     whole message stays under `PI_MUSE_PROXY_MAX_CHARS`.
+  3. **Back off and re-arm again** (20 s, the same wait as for a refusal) if the
+     new chat fails too.
+  4. **Give up** with an error that lists what was tried.
+
+  What counts as a failure: `refusal` (Muse's canned "can't help you"; skips the
+  nudge, since it sticks to a chat), `protocol-lost` (says it cannot run, execute
+  or access something while tools exist; after a tool OUTPUT, asks you to run it
+  yourself, says the output never came, or announces a next step without sending
+  it; a `@@RUN` still malformed after its two format corrections), `looping` (the
+  same call or the same reply twice in a row, counted across pi's tool loop since
+  your last message), `empty`, and `transient` (connection drops: the usual
+  5/15/30 s retries, then one re-arm).
+
+  At most `PI_MUSE_PROXY_MAX_RECOVERIES` nudges plus re-arms are spent per turn
+  (default 4: one nudge, then up to three re-armed chats), so a turn always ends.
+  Progress shows live as thinking text, for example
+  `↻ Muse lost the protocol (...), re-arming chat 2/4 ...`. Every chat a re-arm
+  abandons is retired like any other (see Side-chat lifecycle). Limits: it cannot
+  tell an off-topic answer from an on-topic one, and a deliberate repeat of the
+  same call with nothing in between (polling) is treated as looping and nudged once.
 - **Server-side history.** Muse keeps the conversation per `session_id` and the
   proxy forwards only the last user message. The provider keeps one Muse session
   per pi conversation and sends only the messages Muse has not seen. The first

@@ -11,6 +11,8 @@
  * captures it as a real pi ToolCall, and the result goes back as "OUTPUT ...".
  * Muse keeps the history per `session_id` and the proxy forwards only the last
  * user message, so each turn sends just the new messages (see session.ts).
+ * When Muse stops following the work, recovery.ts nudges the chat and then
+ * re-arms a new one from a progress digest instead of failing the turn.
  *
  * Config (first match wins): env PI_MUSE_PROXY_URL / PI_MUSE_PROXY_KEY, then
  * ~/.pi/agent/muse-proxy.json {"baseUrl": "...", "apiKey": "..."}.
@@ -33,9 +35,10 @@ import * as piAi from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { inlineAttachments, warmUp } from "./attachments.ts";
 import { DEFAULT_BASE_URL, errorMessageFromBody, loadConfig } from "./config.ts";
-import { correctionMessage, parseRuns, type ToolDef } from "./protocol.ts";
+import type { ToolDef } from "./protocol.ts";
+import { RecoveryError, runLadder, type LadderResult } from "./recovery.ts";
 import { DEFAULT_LIMITS, SessionTracker, type MuseMessage } from "./session.ts";
-import { SseParser, isRefusal, isTransient, sleep } from "./stream.ts";
+import { SseParser, sleep } from "./stream.ts";
 
 const { createAssistantMessageEventStream } = piAi;
 
@@ -53,8 +56,6 @@ function getTools(context: { messages: Message[]; tools?: Tool[] }): Tool[] {
   if (typeof piAiCompat.getCurrentTools === "function") return piAiCompat.getCurrentTools(context.messages) ?? [];
   return context.tools ?? [];
 }
-
-const MAX_FORMAT_RETRIES = 2;
 
 function getSystemPrompt(context: { messages: Message[]; systemPrompt?: string }): string | undefined {
   if (typeof piAiCompat.getCurrentSystemPrompt === "function") {
@@ -192,18 +193,12 @@ function streamMuse(
         toolDefs,
       );
 
-      const signals = [AbortSignal.timeout(REQUEST_TIMEOUT_MS)];
-      if (options?.signal) signals.push(options.signal);
-      const signal = AbortSignal.any(signals);
+      // The timeout covers one request, not the whole recovery ladder with its back-offs.
+      const userSignal = options?.signal;
+      const requestSignal = () =>
+        AbortSignal.any(userSignal ? [AbortSignal.timeout(REQUEST_TIMEOUT_MS), userSignal] : [AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
 
-      let currentPlan = plan;
-      let content = plan.content;
-      let text = "";
-      let parsed = parseRuns("", toolDefs);
-      let refusals = 0;
-      let formatRetries = 0;
-
-      // Muse's status text streams in as live thinking.
+      // Muse's status text streams in as live thinking (recovery notes arrive the same way).
       let thinkingIndex = -1;
       let thinkingText = "";
       const seenProgress = new Set<string>();
@@ -222,52 +217,37 @@ function streamMuse(
         stream.push({ type: "thinking_delta", contentIndex: thinkingIndex, delta, partial: output });
       };
 
-      const rotate = () => {
-        // Start a brand-new Muse chat carrying the recent context.
-        tracker.reset(currentPlan.key);
-        currentPlan = tracker.plan(
-          museMessages,
-          getSystemPrompt(context),
-          process.cwd(),
-          { ...DEFAULT_LIMITS, maxChars: config.maxChars, rotateTurns: config.rotateTurns },
+      // Healthy replies return after one request. When Muse stops following the work (refuses,
+      // says it cannot run commands, repeats itself, goes quiet, drops the connection) the ladder
+      // in recovery.ts nudges the chat, then re-arms a new one, up to config.maxRecoveries.
+      const limits = { ...DEFAULT_LIMITS, maxChars: config.maxChars, rotateTurns: config.rotateTurns };
+      let livePlan = plan;
+      let result: LadderResult;
+      try {
+        result = await runLadder({
+          plan,
           toolDefs,
-        );
-        content = currentPlan.content;
-      };
-      let transientRetries = 0;
-
-      for (;;) {
-        let replies: string[];
-        try {
-          ({ replies } = await askMuse(config, currentPlan.sessionId, content, signal, onProgress));
-        } catch (error) {
-          if (!isTransient(error) || signal.aborted || transientRetries >= 3) throw error;
-          await sleep([5_000, 15_000, 30_000][transientRetries++], signal);
-          continue;
-        }
-        const real = replies.filter((reply) => !isRefusal(reply));
-        if (real.length === 0) {
-          // Muse's canned "can't help" reply sticks to a chat (retrying in it never worked),
-          // so move to a new chat at once; back off a little if the new one refuses too.
-          refusals++;
-          if (refusals > 3) throw new Error(`muse-proxy: Muse keeps refusing this conversation (${replies[0] ?? "no reply"})`);
-          if (refusals > 1) await sleep(20_000, signal);
-          rotate();
-          continue;
-        }
-        text = real.join("\n\n");
-        if (toolDefs.length === 0) break;
-        parsed = parseRuns(text, toolDefs);
-        // Ask Muse to fix a malformed request instead of silently dropping it.
-        if (parsed.calls.length === 0 && parsed.errors.length > 0 && formatRetries < MAX_FORMAT_RETRIES) {
-          formatRetries++;
-          content = correctionMessage(parsed.errors);
-          continue;
-        }
-        break;
+          transcript: museMessages,
+          ask: (sessionId, content) => askMuse(config, sessionId, content, requestSignal(), onProgress),
+          rearm: (current) => {
+            livePlan = tracker.rearm(current, museMessages, getSystemPrompt(context), process.cwd(), limits, toolDefs);
+            return livePlan;
+          },
+          note: (line) => { debugLog({ recovery: line }); onProgress(line); },
+          sleep: (ms) => sleep(ms, userSignal),
+          isAborted: () => userSignal?.aborted === true,
+          maxRecoveries: config.maxRecoveries,
+        });
+      } catch (error) {
+        // A failed turn leaves its half-open chat behind: forget it so a retry starts clean,
+        // and report every chat the ladder abandoned along the way.
+        tracker.discard(error instanceof RecoveryError ? error.plan : livePlan);
+        reap(tracker.takeAbandoned(), "turn-failed");
+        throw error;
       }
-      tracker.commit(currentPlan);
-      reap(tracker.takeAbandoned(), "rotated");
+      const { text, parsed } = result;
+      tracker.commit(result.plan);
+      reap(tracker.takeAbandoned(), result.recoveries > 0 ? "rearmed" : "rotated");
 
       const calls: ToolCall[] = parsed.calls.map((call) => ({
         type: "toolCall",
