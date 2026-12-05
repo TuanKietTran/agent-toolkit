@@ -228,6 +228,42 @@ function collect(answer: Decision, extra: Partial<TurnContext> = {}) {
   return { context, events, asks, text };
 }
 
+test('remote: HEAD matches GET, https sends HSTS, and /readyz is unauthenticated', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dac-remote-'));
+  // publicUrl is https, so responses carry Strict-Transport-Security.
+  const app = createRemoteServer({ ownerToken: owner, dataDir: join(root, 'server'), publicUrl: 'https://coordinator.example.test', pollMs: 300, offlineMs: 1500 });
+  await new Promise<void>(done => app.server.listen(0, '127.0.0.1', done));
+  const origin = `http://127.0.0.1:${(app.server.address() as any).port}`;
+  t.after(async () => { await app.close(); await rm(root, { recursive: true, force: true }); });
+
+  // HEAD answers like GET but without a body.
+  const get = await fetch(origin + '/app.js');
+  const head = await fetch(origin + '/app.js', { method: 'HEAD' });
+  assert.equal(get.status, 200); assert.equal(head.status, 200);
+  assert.equal(await head.text(), '', 'HEAD has no body');
+  assert.equal(head.headers.get('content-type'), get.headers.get('content-type'));
+  assert.equal(head.headers.get('content-length'), String((await get.arrayBuffer()).byteLength));
+  assert.equal(head.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal((await fetch(origin + '/icons.js', { method: 'HEAD' })).status, 200);
+
+  // https deployments pin the scheme.
+  for (const path of ['/', '/app.css', '/healthz']) {
+    const response = await fetch(origin + path);
+    assert.equal(response.headers.get('strict-transport-security'), 'max-age=31536000', path);
+  }
+
+  // Readiness needs no credentials and reports a broken store as 503.
+  const ready = await fetch(origin + '/readyz');
+  assert.equal(ready.status, 200);
+  assert.deepEqual(await ready.json(), { ok: true });
+  const realGet = (app.store as any).get.bind(app.store);
+  (app.store as any).get = () => { throw Error('store down'); };
+  try {
+    const down = await fetch(origin + '/readyz');
+    assert.equal(down.status, 503);
+  } finally { (app.store as any).get = realGet; }
+});
+
 test('remote: codex driver relays approvals and interrupts', async () => {
   const driver = codexDriver(process.execPath, [resolve('test/fixtures/remote-codex.mjs')]);
   try {

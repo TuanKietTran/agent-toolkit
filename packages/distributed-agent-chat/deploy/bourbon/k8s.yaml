@@ -47,7 +47,7 @@ spec:
             - name: DAC_OWNER_TOKEN
               valueFrom: { secretKeyRef: { name: remote-control-owner, key: token } }
           ports: [{ name: http, containerPort: 8080 }]
-          readinessProbe: { httpGet: { path: /healthz, port: http } }
+          readinessProbe: { httpGet: { path: /readyz, port: http } }
           livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 30 }
           resources:
             requests: { cpu: 20m, memory: 64Mi }

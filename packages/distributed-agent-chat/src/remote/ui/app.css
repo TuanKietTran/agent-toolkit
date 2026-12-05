@@ -23,7 +23,7 @@
 @media (prefers-color-scheme: light) {
   :root {
     color-scheme: light;
-    --sidebar: #f4f4f5; --page: #fafafa; --card: #ffffff; --raised: #ffffff; --code: #f4f4f5;
+    --sidebar: #f4f4f5; --page: #fafafa; --card: #ffffff; --raised: #f0f0f2; --code: #f4f4f5;
     --line: rgb(23 23 23 / .08); --line-strong: rgb(23 23 23 / .14); --highlight: 0 1px 2px rgb(0 0 0 / .05);
     --text: #171717; --text-2: #525252; --text-3: #6b6b70;
     --primary: #171717; --primary-hover: #333333; --on-primary: #ffffff;

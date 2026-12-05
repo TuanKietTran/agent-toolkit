@@ -56,11 +56,6 @@ async function readBody(req: IncomingMessage): Promise<any> {
   demand(parsed && typeof parsed === 'object' && !Array.isArray(parsed), 400, 'Invalid body');
   return parsed;
 }
-function send(res: ServerResponse, status: number, data: unknown, headers: Record<string, string> = {}) {
-  if (res.headersSent) return;
-  res.writeHead(status, { ...securityHeaders, 'Content-Type': 'application/json', ...headers }).end(JSON.stringify(data));
-}
-
 /** Fixed-window counter. Everything arrives through one proxy address, so limits are server-wide. */
 function limiter(max: number, windowMs: number) {
   let start = 0, used = 0;
@@ -83,6 +78,12 @@ export function createRemoteServer(options: ServerOptions) {
   demand(options.ownerToken && options.ownerToken.length >= 32, 500, 'DAC_OWNER_TOKEN must be at least 32 characters');
   const publicUrl = options.publicUrl.replace(/\/$/, ''), publicOrigin = new URL(publicUrl).origin;
   const secureCookie = publicOrigin.startsWith('https:');
+  // Browsers must upgrade to https for a year once we serve over it.
+  const security = secureCookie ? { ...securityHeaders, 'Strict-Transport-Security': 'max-age=31536000' } : securityHeaders;
+  const send = (res: ServerResponse, status: number, data: unknown, headers: Record<string, string> = {}) => {
+    if (res.headersSent) return;
+    res.writeHead(status, { ...security, 'Content-Type': 'application/json', ...headers }).end(JSON.stringify(data));
+  };
   const pollMs = options.pollMs ?? 25_000, offlineMs = options.offlineMs ?? 45_000;
   const uiDir = options.uiDir ?? fileURLToPath(new URL('./ui/', import.meta.url));
   const files = new Map(Object.entries(assets).map(([path, [file, type]]) => [path, { body: readFileSync(`${uiDir.replace(/[/\\]$/, '')}/${file}`), type }]));
@@ -339,13 +340,20 @@ export function createRemoteServer(options: ServerOptions) {
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url || '/', 'http://coordinator');
     const path = url.pathname, method = req.method || 'GET';
-    const asset = method === 'GET' && files.get(path);
+    const asset = (method === 'GET' || method === 'HEAD') && files.get(path);
     if (asset) {
       // Fonts never change under the same name; everything else is revalidated so a new build shows up at once.
       const cache = asset.type === 'font/woff2' ? { 'Cache-Control': 'public, max-age=31536000, immutable' } : {};
-      res.writeHead(200, { ...securityHeaders, 'Content-Type': asset.type, ...cache }).end(asset.body); return;
+      res.writeHead(200, { ...security, 'Content-Type': asset.type, 'Content-Length': asset.body.length, ...cache });
+      // HEAD answers with the same status and headers as GET, but no body.
+      res.end(method === 'HEAD' ? undefined : asset.body); return;
     }
     if (path === '/healthz' && method === 'GET') return send(res, 200, { ok: true });
+    // Readiness probes hit this unauthenticated; a broken store means the coordinator cannot do its job.
+    if (path === '/readyz' && method === 'GET') {
+      try { store.get('SELECT 1 AS ok'); return send(res, 200, { ok: true }); }
+      catch { return send(res, 503, { ok: false, error: 'Store unavailable' }); }
+    }
     let m: RegExpExecArray | null;
 
     // Unauthenticated: sign-in and pairing.
@@ -423,7 +431,7 @@ export function createRemoteServer(options: ServerOptions) {
       }
       if (path === '/api/stream') {
         const after = Number(req.headers['last-event-id'] || url.searchParams.get('after') || 0) || 0;
-        res.writeHead(200, { ...securityHeaders, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' });
+        res.writeHead(200, { ...security, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' });
         res.write('retry: 2000\n\n');
         for (const e of store.all('SELECT * FROM events WHERE seq>? ORDER BY seq LIMIT 2000', after)) res.write(frame({ type: 'event', seq: e.seq, session: e.session, kind: e.kind, data: JSON.parse(e.data), at: e.at }));
         res.write(frame({ type: 'state' }));
