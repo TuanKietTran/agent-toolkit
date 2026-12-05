@@ -21,4 +21,5 @@ for (const [pack, prefix] of [['geist', 'geist'], ['geist-mono', 'geist-mono']])
   }
 }
 await copyFile('node_modules/@fontsource-variable/geist/LICENSE', 'src/remote/ui/fonts/OFL.txt');
+await copyFile('node_modules/lucide-static/LICENSE', 'src/remote/ui/LICENSE-lucide.txt');
 console.log(`${names.length} icons, 6 font files`);

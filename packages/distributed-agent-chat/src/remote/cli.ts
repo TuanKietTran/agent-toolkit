@@ -66,9 +66,9 @@ async function pair(flags: Flags): Promise<Config> {
       const config = { server, token: result.token, machine: result.machine, name };
       saveConfig(config); console.log(`Paired, saved to ${configPath()}`); return config;
     }
-    if (result.status !== 'pending') throw Error(`Pairing ${result.status}`);
+    if (result.status !== 'pending') throw Error(`Pairing ${result.status}. Run \`dac pair\` again.`);
   }
-  throw Error('Pairing expired');
+  throw Error('Pairing expired. Run `dac pair` again.');
 }
 
 function rcSettings(flags: Flags) {
@@ -79,17 +79,17 @@ function rcSettings(flags: Flags) {
   const installed = installedAgents();
   const agents = (flags.agents?.split(',').map(a => a.trim()) ?? Object.keys(installed)) as AgentKind[];
   for (const agent of agents) {
-    if (!oneOf(agentKinds, agent)) throw Error(`Unknown agent "${agent}"`);
-    if (agent !== 'mock' && !installed[agent]) throw Error(`${agent} was not found on PATH`);
+    if (!oneOf(agentKinds, agent)) throw Error(`Unknown agent "${agent}". Choose claude, codex, or pi.`);
+    if (agent !== 'mock' && !installed[agent]) throw Error(`${agent} was not found on PATH. Install it or remove it from --agents.`);
   }
-  if (!agents.length) throw Error('No agent found on PATH (claude, codex or pi).');
+  if (!agents.length) throw Error('No agent found on PATH. Install claude, codex, or pi, then try again.');
   return { spawn, mode, capacity, agents, installed };
 }
 
 async function remoteControl(folder: string | undefined, flags: Flags) {
   const settings = rcSettings(flags);
   const directory = realpathSync(resolve(folder ?? '.'));
-  if (!statSync(directory).isDirectory()) throw Error(`${directory} is not a folder`);
+  if (!statSync(directory).isDirectory()) throw Error(`${directory} is not a folder. Pass a folder to \`dac rc\`.`);
   let config = loadConfig();
   if (!config) {
     if (!process.stdout.isTTY) throw new ApiError(401, 'Not paired yet. Run `dac pair` in a terminal first.');
@@ -195,7 +195,7 @@ async function main() {
     const config = loadConfig();
     console.log(config ? `Paired as "${config.name}" with ${config.server}` : 'Not paired');
     const agents = Object.entries(installedAgents());
-    console.log(agents.length ? agents.map(([name, path]) => `  ${name.padEnd(7)} ${path}`).join('\n') : '  no agents on PATH');
+    console.log(agents.length ? agents.map(([name, path]) => `  ${name.padEnd(7)} ${path}`).join('\n') : '  No agents on PATH');
     if (config) await api(config.server, config.token, '/api/machine/environments/none/commands').then(() => {}, e => console.log(e instanceof ApiError && e.status === 404 ? 'Server reachable, pairing accepted' : `Server check: ${e.message}`));
     return;
   }

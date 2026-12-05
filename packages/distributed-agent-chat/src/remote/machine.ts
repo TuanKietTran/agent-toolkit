@@ -132,9 +132,9 @@ export async function runMachine(options: MachineOptions, signal: AbortSignal): 
   // The coordinator's choices are re-checked here: this machine decides what may run on it.
   async function workspace(session: string, p: PromptData): Promise<{ cwd: string; branch?: string }> {
     if (!info.agents.includes(p.agent) || !oneOf(permissionModes, p.mode)) throw Error('That agent or permission mode is not offered here');
-    if (!isProjectName(p.project) || p.project && !info.projects.includes(p.project) || !/^[A-Za-z0-9-]{1,64}$/.test(session)) throw Error('Unknown project folder');
+    if (!isProjectName(p.project) || p.project && !info.projects.includes(p.project) || !/^[A-Za-z0-9-]{1,64}$/.test(session)) throw Error('Unknown project folder. Choose a project from the list.');
     const base = p.project ? join(info.dir, p.project) : info.dir;
-    if (!(await stat(base)).isDirectory()) throw Error('That folder no longer exists');
+    if (!(await stat(base)).isDirectory()) throw Error('That folder no longer exists. Choose another folder.');
     if (p.spawn !== 'worktree') return { cwd: base };
     const top = await git(base, 'rev-parse', '--show-toplevel').catch(() => { throw Error('A worktree needs a git repository; start the session with same-dir'); });
     const tree = join(options.dataDir, 'worktrees', session), branch = `dac/${session.slice(0, 8)}`;

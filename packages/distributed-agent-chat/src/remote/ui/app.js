@@ -33,7 +33,7 @@ async function api(path, body, method) {
   const response = await fetch(path, { method: method || (body === undefined ? 'GET' : 'POST'),
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) { if (response.status === 401 && path !== '/api/login') showLogin(); throw Object.assign(Error(data.error || 'Request failed'), { status: response.status }); }
+  if (!response.ok) { if (response.status === 401 && path !== '/api/login') showLogin(); throw Object.assign(Error(data.error || 'Request failed. Try again.'), { status: response.status }); }
   return data;
 }
 
