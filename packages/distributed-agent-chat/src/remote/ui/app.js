@@ -19,7 +19,7 @@ function icon(name) {
 }
 for (const element of document.querySelectorAll('[data-icon]')) element.prepend(icon(element.dataset.icon));
 
-let state = null, stream = null, cursor = 0, view = null, refreshTimer = 0;
+let state = null, stream = null, cursor = 0, view = null, refreshTimer = 0, retryTimer = 0;
 const route = () => Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
 const agentNames = { claude: ['Claude Code', 'Claude'], codex: ['Codex', 'Codex'], pi: ['Pi', 'Pi'], mock: ['Mock agent', 'Mock'] };
 const agentName = agent => agentNames[agent]?.[0] ?? agent;
@@ -36,6 +36,7 @@ async function api(path, body, method) {
   if (!response.ok) { if (response.status === 401 && path !== '/api/login') showLogin(); throw Object.assign(Error(data.error || 'Request failed. Try again.'), { status: response.status }); }
   return data;
 }
+const failure = (what, error) => error.status ? `Couldn't ${what}: ${error.message}` : `Couldn't ${what}. Check your connection and try again.`;
 
 // ---- the signature: a lamp and a prompt-style address ----
 const sessionById = id => state.sessions.find(s => s.id === id);
@@ -426,11 +427,14 @@ function resumeCommand(s) {
 $('menu').addEventListener('click', () => {
   const s = sessionById(view?.id); if (!s) return;
   const title = h('input', { type: 'text', value: s.title, maxlength: 80, 'aria-label': 'Session title' }), command = resumeCommand(s);
+  const problem = h('p', { class: 'problem', role: 'alert' });
+  const attempt = async (what, run) => { problem.textContent = ''; try { await run(); } catch (error) { problem.textContent = failure(what, error); } };
   sheet('Session',
-    h('form', { class: 'row-input', onsubmit: async e => { e.preventDefault(); await api(`/api/sessions/${s.id}/rename`, { title: title.value }); $('sheet').close(); } }, title, h('button', { type: 'submit' }, 'Save')),
+    h('form', { class: 'row-input', onsubmit: e => { e.preventDefault(); attempt('rename the session', async () => { await api(`/api/sessions/${s.id}/rename`, { title: title.value }); $('sheet').close(); }); } }, title, h('button', { type: 'submit' }, 'Save')),
+    problem,
     command && h('p', { class: 'muted' }, `Continue in a terminal on ${whereOf(s)[0]}`), command && terminal(command),
     h('div', { class: 'list' },
-      action(s.archived ? 'Unarchive' : 'Archive', 'archive', async () => { await api(`/api/sessions/${s.id}/archive`, { archived: !s.archived }); $('sheet').close(); location.hash = ''; }),
+      action(s.archived ? 'Unarchive' : 'Archive', 'archive', () => attempt(s.archived ? 'unarchive the session' : 'archive the session', async () => { await api(`/api/sessions/${s.id}/archive`, { archived: !s.archived }); $('sheet').close(); location.hash = ''; })),
       twice('Delete this session', 'trash-2', async () => { await api(`/api/sessions/${s.id}`, undefined, 'DELETE'); location.hash = ''; })));
 });
 const prompt = $('prompt');
@@ -460,7 +464,13 @@ async function refresh() {
   render();
 }
 const scheduleRefresh = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => refresh().catch(() => {}), 100); };
+// A closed stream (for example during a server update) is retried until the state loads again.
+function reconnect(wait = 3000) {
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(() => state && refresh().then(connect).catch(error => { if (error.status !== 401) reconnect(Math.min(wait * 2, 30_000)); }), wait);
+}
 function connect() {
+  clearTimeout(retryTimer);
   stream?.close();
   stream = new EventSource(`/api/stream?after=${cursor}`);
   stream.onmessage = message => {
@@ -470,7 +480,7 @@ function connect() {
     receive(data);
     if (data.kind === 'approval') alertOwner(data);
   };
-  stream.onerror = () => { if (stream.readyState === EventSource.CLOSED) setTimeout(() => state && refresh().then(connect).catch(() => {}), 3000); };
+  stream.onerror = () => { if (stream.readyState === EventSource.CLOSED) reconnect(); };
 }
 function alertOwner(event) {
   if (document.visibilityState === 'visible' || !('Notification' in window) || Notification.permission !== 'granted') return;
@@ -491,9 +501,15 @@ function navigate() {
 }
 addEventListener('hashchange', navigate);
 $('new').addEventListener('click', () => openCreate());
-$('signout').addEventListener('click', async () => { await api('/api/logout', {}).catch(() => {}); showLogin(); });
+$('signout').addEventListener('click', async () => {
+  try { await api('/api/logout', {}); } catch (error) { if (error.status !== 401) return sheet('Sign out', h('p', { class: 'problem', role: 'alert' }, failure('sign out', error))); }
+  showLogin();
+});
 $('phone').addEventListener('click', async () => {
-  const { url, svg } = await api('/api/login-codes', {});
+  let code;
+  try { code = await api('/api/login-codes', {}); }
+  catch (error) { return sheet('Open on your phone', h('p', { class: 'problem', role: 'alert' }, failure('create a sign-in code', error))); }
+  const { url, svg } = code;
   sheet('Open on your phone', h('p', { class: 'muted' }, 'With Tailscale on, scan once. The code signs that browser in and expires in 10 minutes.'),
     h('img', { class: 'qr', alt: 'Sign-in QR code', src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` }),
     h('pre', { class: 'terminal' }, url));
