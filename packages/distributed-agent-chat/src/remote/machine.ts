@@ -4,10 +4,10 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, realpath, stat } from 'node:fs/promises';
-import { basename, join, relative } from 'node:path';
+import { basename, join, relative, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { clip, isProjectName, limits, oneOf, permissionModes,
+import { clip, isProjectName, isProviderSession, limits, oneOf, permissionModes,
   type ApprovalRequest, type Command, type Decision, type EnvironmentInfo, type MachineEvent, type PromptData } from './protocol';
 import type { Driver, DriverFactory } from './drivers/types';
 
@@ -29,11 +29,16 @@ export async function api(server: string, token: string, path: string, body?: un
   return data;
 }
 
+// Whether a path, with links resolved, stays inside the served folder.
+async function within(root: string, path: string) {
+  const [top, target] = await Promise.all([realpath(root), realpath(path).catch(() => '')]);
+  return target === top || target.startsWith(top.endsWith(sep) ? top : top + sep);
+}
 export async function listProjects(directory: string): Promise<string[]> {
   const found: string[] = [];
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     if (entry.name.startsWith('.') || entry.name === 'node_modules' || !isProjectName(entry.name)) continue;
-    if (entry.isDirectory() || entry.isSymbolicLink() && (await stat(join(directory, entry.name)).catch(() => undefined))?.isDirectory()) found.push(entry.name);
+    if (entry.isDirectory() || entry.isSymbolicLink() && await within(directory, join(directory, entry.name)) && (await stat(join(directory, entry.name))).isDirectory()) found.push(entry.name);
   }
   return found.sort().slice(0, 500);
 }
@@ -135,6 +140,7 @@ export async function runMachine(options: MachineOptions, signal: AbortSignal): 
     if (!isProjectName(p.project) || p.project && !info.projects.includes(p.project) || !/^[A-Za-z0-9-]{1,64}$/.test(session)) throw Error('Unknown project folder. Choose a project from the list.');
     const base = p.project ? join(info.dir, p.project) : info.dir;
     if (!(await stat(base)).isDirectory()) throw Error('That folder no longer exists. Choose another folder.');
+    if (p.project && !await within(info.dir, base)) throw Error('That folder is outside the served folder. Choose another folder.');
     if (p.spawn !== 'worktree') return { cwd: base };
     const top = await git(base, 'rev-parse', '--show-toplevel').catch(() => { throw Error('A worktree needs a git repository; start the session with same-dir'); });
     const tree = join(options.dataDir, 'worktrees', session), branch = `dac/${session.slice(0, 8)}`;
@@ -177,7 +183,7 @@ export async function runMachine(options: MachineOptions, signal: AbortSignal): 
       emit(session, { kind: 'meta', data: { cwd: place.cwd, branch: place.branch ?? '' } });
       s.driver ??= options.drivers(p.agent, { sessionId: session, dataDir: options.dataDir });
       const turn = s.driver.turn({
-        text: p.text, cwd: place.cwd, mode: p.mode, providerSession: s.providerSession || p.providerSession, signal: controller.signal,
+        text: p.text, cwd: place.cwd, mode: p.mode, providerSession: s.providerSession || (isProviderSession(p.providerSession) ? p.providerSession : ''), signal: controller.signal,
         emit: event => { if (event.kind === 'meta' && event.data.providerSession) s.providerSession = event.data.providerSession; emit(session, event); },
         ask: request => ask(session, s, controller.signal, request),
       });
@@ -214,7 +220,10 @@ export async function runMachine(options: MachineOptions, signal: AbortSignal): 
     if (command.type === 'prompt') {
       if (!s) sessions.set(command.session, s = { label: '', queue: [], running: false, closed: false, providerSession: '', asks: new Map() });
       s.queue.push(command.data); pump(command.session, s);
-    } else if (command.type === 'decision') s?.asks.get(command.data.approval)?.(command.data);
+    } else if (command.type === 'decision') {
+      const decision = command.data.decision === 'allow' || command.data.decision === 'allow_session' ? command.data.decision : 'deny';
+      s?.asks.get(command.data.approval)?.({ ...command.data, decision });
+    }
     else if (command.type === 'interrupt') {
       if (s) s.queue.length = 0;
       if (s?.turn) s.turn.abort(); else emit(command.session, { kind: 'status', data: { status: 'idle' } });
