@@ -1,10 +1,10 @@
-# A development copy of the coordinator, deployed from the Omarchy VM into BOURBON's dev namespace. From this package:
+# A development copy of the coordinator, deployed from the Omarchy VM into the server's dev namespace. From this package:
 #
 #   kubectl create secret generic rc-dev-owner --from-literal=token=$(head -c32 /dev/urandom | sha256sum | cut -c1-48)
 #   kdeploy -n rc-dev -f deploy/bourbon/Dockerfile -m deploy/bourbon/dev.yaml .
 #   kdeploy open rc-dev 8080          then open http://localhost:8080 in the VM
 #
-# Its data is thrown away with the pod. The live coordinator (namespace agents) is deployed only from BOURBON.
+# Its data is thrown away with the pod. The live coordinator (namespace agents) is deployed only from the server.
 apiVersion: apps/v1
 kind: Deployment
 metadata: { name: rc-dev, labels: { app.kubernetes.io/name: rc-dev } }

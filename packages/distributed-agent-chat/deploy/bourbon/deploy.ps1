@@ -1,5 +1,5 @@
 <#
-Builds the remote control coordinator and runs it on BOURBON's Rancher Desktop (moby + k3s). No admin shell needed.
+Builds the remote control coordinator and runs it on Rancher Desktop (moby + k3s). No admin shell needed.
 
   .\deploy.ps1                                   source from the Omarchy VM checkout (where it is developed)
   .\deploy.ps1 -Source D:\path\to\distributed-agent-chat
@@ -7,8 +7,8 @@ Builds the remote control coordinator and runs it on BOURBON's Rancher Desktop (
 Running it again rolls out the new build; data and the owner token are kept.
 #>
 param(
-    [string]$Source = 'omarchy:Work/dac-remote-control/packages/distributed-agent-chat',
-    [string]$PublicUrl = 'https://agents.mashallow.cloud'
+    [string]$Source = 'omarchy:agent-toolkit/packages/distributed-agent-chat',
+    [Parameter(Mandatory)][string]$PublicUrl
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true

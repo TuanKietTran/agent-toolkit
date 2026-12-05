@@ -19,4 +19,4 @@ ln -sf "$app/dac.mjs" "$HOME/.local/bin/dac"
 
 echo "Installed $HOME/.local/bin/dac"
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "Add $HOME/.local/bin to your PATH." ;; esac
-echo "Next: dac rc --server https://agents.mashallow.cloud --projects ~/Work"
+echo "Next: dac rc --server https://agents.example.com (use your coordinator's address) --projects ~/Work"
