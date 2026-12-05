@@ -232,6 +232,7 @@ dialog h2 { font-size: 16px; line-height: 24px; font-weight: 500; }
 .segmented span { flex: 1; display: grid; place-items: center; min-height: 32px; padding: 0 8px; border-radius: 6px; color: var(--text-2); text-align: center; cursor: pointer; transition: background-color 140ms var(--ease), color 140ms var(--ease); }
 .segmented input:checked + span { background: var(--raised); color: var(--text); box-shadow: var(--highlight); }
 .segmented input:focus-visible + span { outline: 2px solid var(--text-2); }
+@media (max-width: 480px) { .segmented.modes { display: grid; grid-template-columns: 1fr 1fr; } }
 .actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .row-input { display: flex; gap: 8px; }
 .row-input input { flex: 1; min-width: 0; background: var(--page); }

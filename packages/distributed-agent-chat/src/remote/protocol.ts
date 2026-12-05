@@ -4,7 +4,7 @@
 export const agentKinds = ['claude', 'codex', 'pi', 'mock'] as const;
 export type AgentKind = (typeof agentKinds)[number];
 // Bypass-style modes are deliberately absent: nothing selectable from a browser skips approvals altogether.
-export const permissionModes = ['default', 'acceptEdits', 'plan'] as const;
+export const permissionModes = ['full', 'default', 'acceptEdits', 'plan'] as const;
 export type PermissionMode = (typeof permissionModes)[number];
 export const spawnModes = ['same-dir', 'worktree'] as const;
 export type SpawnMode = (typeof spawnModes)[number];

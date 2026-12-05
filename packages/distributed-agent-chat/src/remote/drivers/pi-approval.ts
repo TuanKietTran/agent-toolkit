@@ -21,6 +21,7 @@ export default function dacApproval(pi: any) {
   const mode = process.env.DAC_PI_MODE || 'default';
   const allowed = new Set<string>();
   pi.on('tool_call', async (event: any, ctx: any) => {
+    if (mode === 'full') return;
     const name = String(event.toolName);
     const inside = editing.has(name) && insideProject(event.input?.path);
     if (readOnly.has(name) || (mode === 'acceptEdits' && inside)) return;

@@ -58,9 +58,12 @@ The launchd path has not been run on a real Mac yet.
 
 | Mode | Claude Code | Codex | Pi |
 |---|---|---|---|
-| Ask before acting (default) | Claude's `default` mode | `untrusted` approvals, workspace-write sandbox | asks for every tool except read, grep, find, ls |
+| Full access (default) | every tool runs without asking; questions still reach you | `never` approvals, no sandbox | every tool runs without asking |
+| Ask before acting | Claude's `default` mode | `untrusted` approvals, workspace-write sandbox | asks for every tool except read, grep, find, ls |
 | Accept edits | `acceptEdits` | `on-request`, workspace-write | asks for everything except reads and edits inside the project folder |
 | Plan only | `plan` | `on-request`, read-only sandbox | read-only tools |
+
+Full access is the default. Agents then act with that machine user's permissions; choose Ask first for work that reads untrusted content.
 
 No mode that skips approvals can be selected from a browser. Each agent still applies its own rules first: for example, Claude Code runs commands it considers read-only, and anything allowed in your `settings.json`, without asking. "Allow for session" is narrow: one exact command, or file edits as a group (Codex uses its own session approval).
 

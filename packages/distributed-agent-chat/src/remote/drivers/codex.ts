@@ -4,6 +4,7 @@ import { clip, limits, type PermissionMode, type Question, type ToolEvent } from
 import { agentEnvironment, JsonProcess, type Driver, type TurnContext } from './types';
 
 const policies: Record<PermissionMode, { approvalPolicy: string; sandbox: string }> = {
+  full: { approvalPolicy: 'never', sandbox: 'danger-full-access' },
   default: { approvalPolicy: 'untrusted', sandbox: 'workspace-write' },
   acceptEdits: { approvalPolicy: 'on-request', sandbox: 'workspace-write' },
   plan: { approvalPolicy: 'on-request', sandbox: 'read-only' },

@@ -39,6 +39,7 @@ export function claudeDriver(executable: string, run: typeof query = query): Dri
           if (answer.decision === 'deny') return { behavior: 'deny', message: answer.message || 'The user declined to answer.' };
           return { behavior: 'allow', updatedInput: { ...input, answers: answer.answers ?? {} } };
         }
+        if (ctx.mode === 'full') return { behavior: 'allow', updatedInput: input };
         const plan = tool === 'ExitPlanMode', key = allowKey(tool, input);
         if (!plan && allowed.has(key)) return { behavior: 'allow', updatedInput: input };
         const { title, detail } = describeTool(tool, input);
@@ -60,7 +61,7 @@ export function claudeDriver(executable: string, run: typeof query = query): Dri
       try {
         const messages = run({ prompt: input(), options: {
           cwd: ctx.cwd, pathToClaudeCodeExecutable: executable, abortController: abort, canUseTool, includePartialMessages: true,
-          permissionMode: ctx.mode, systemPrompt: { type: 'preset', preset: 'claude_code' }, env: agentEnvironment(),
+          permissionMode: ctx.mode === 'full' ? 'default' : ctx.mode, systemPrompt: { type: 'preset', preset: 'claude_code' }, env: agentEnvironment(),
           ...(ctx.providerSession ? { resume: ctx.providerSession } : {}),
         } }) as AsyncIterable<any>;
         for await (const m of messages) {

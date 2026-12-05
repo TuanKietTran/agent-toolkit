@@ -48,3 +48,18 @@ test('acceptEdits allows writes only inside the project folder', async () => {
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+test('full mode allows any tool without asking', async () => {
+  const prevMode = process.env.DAC_PI_MODE;
+  try {
+    process.env.DAC_PI_MODE = 'full';
+    let handler: any;
+    dacApproval({ on: (_: string, h: any) => { handler = h; } });
+    let selected = false;
+    const ctx = { hasUI: true, ui: { select: async () => { selected = true; return 'Deny'; } } };
+    assert.equal(await handler({ toolName: 'bash', input: { command: 'rm x' } }, ctx), undefined);
+    assert.equal(selected, false);
+  } finally {
+    if (prevMode === undefined) delete process.env.DAC_PI_MODE; else process.env.DAC_PI_MODE = prevMode;
+  }
+});

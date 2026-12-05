@@ -15,7 +15,7 @@ const help = `dac - drive Claude Code, Codex and Pi on this machine from your br
   dac rc [folder]          serve a folder for remote control (pairs first if needed)
       --projects             let new sessions pick any sub-folder as the project
       --spawn <mode>         same-dir (default) or worktree
-      --permission-mode <m>  default (ask), acceptEdits, or plan
+      --permission-mode <m>  full (default), default (ask), acceptEdits, or plan
       --capacity <n>         turns running at once (default 4)
       --agents <list>        offer only these, e.g. claude,codex
       --name <name>          how this machine appears
@@ -72,9 +72,9 @@ async function pair(flags: Flags): Promise<Config> {
 }
 
 function rcSettings(flags: Flags) {
-  const spawn = flags.spawn ?? 'same-dir', mode = flags['permission-mode'] ?? 'default', capacity = Number(flags.capacity ?? 4);
+  const spawn = flags.spawn ?? 'same-dir', mode = flags['permission-mode'] ?? 'full', capacity = Number(flags.capacity ?? 4);
   if (!oneOf(spawnModes, spawn)) throw Error('--spawn is same-dir or worktree');
-  if (!oneOf(permissionModes, mode)) throw Error('--permission-mode is default, acceptEdits or plan');
+  if (!oneOf(permissionModes, mode)) throw Error('--permission-mode is full, default, acceptEdits or plan');
   if (!Number.isInteger(capacity) || capacity < 1 || capacity > 64) throw Error('--capacity is 1 to 64');
   const installed = installedAgents();
   const agents = (flags.agents?.split(',').map(a => a.trim()) ?? Object.keys(installed)) as AgentKind[];
@@ -109,7 +109,7 @@ async function remoteControl(folder: string | undefined, flags: Flags) {
     log: line => console.log(`${new Date().toTimeString().slice(0, 8)} ${line}`),
     onReady: environment => {
       const link = `${server}/#env=${environment}`;
-      const mode = { default: 'ask first', acceptEdits: 'accept edits', plan: 'plan only' }[info.mode];
+      const mode = { full: 'full access', default: 'ask first', acceptEdits: 'accept edits', plan: 'plan only' }[info.mode];
       console.log(`\nRemote control on\n\n  Machine  ${name}\n  Folder   ${directory}${flags.projects ? ` (${info.projects.length} project${info.projects.length === 1 ? '' : 's'})` : ''}\n  Agents   ${info.agents.join(', ')}\n  Mode     ${mode}, ${info.spawn === 'worktree' ? 'new worktree' : 'this folder'}\n  Open     ${link}\n`);
       qr(link, flags);
       console.log('Ctrl-C to disconnect\n');

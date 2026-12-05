@@ -409,7 +409,7 @@ function renderSession() {
   const session = sessionById(view?.id);
   if (!session) { $('title').textContent = 'Session not found'; $('subtitle').replaceChildren(); $('status').textContent = ''; return; }
   const env = envOf(session), online = !!env?.online, [kind, word] = tone(session);
-  const mode = { plan: 'plan only', acceptEdits: 'accepting edits' }[session.mode];
+  const mode = { full: 'full access', plan: 'plan only', acceptEdits: 'accepting edits' }[session.mode];
   $('title').textContent = session.title || 'New session';
   $('subtitle').replaceChildren(...[lamp(kind), address(session), session.branch && h('span', { class: 'branch' }, session.branch),
     h('span', { class: 'agent' }, [agentName(session.agent), mode].filter(Boolean).join(', '))].filter(Boolean));
