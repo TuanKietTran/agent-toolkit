@@ -1,0 +1,36 @@
+# A development copy of the coordinator, deployed from the Omarchy VM into BOURBON's dev namespace. From this package:
+#
+#   kubectl create secret generic rc-dev-owner --from-literal=token=$(head -c32 /dev/urandom | sha256sum | cut -c1-48)
+#   kdeploy -n rc-dev -f deploy/bourbon/Dockerfile -m deploy/bourbon/dev.yaml .
+#   kdeploy open rc-dev 8080          then open http://localhost:8080 in the VM
+#
+# Its data is thrown away with the pod. The live coordinator (namespace agents) is deployed only from BOURBON.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: rc-dev, labels: { app.kubernetes.io/name: rc-dev } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app.kubernetes.io/name: rc-dev } }
+  template:
+    metadata: { labels: { app.kubernetes.io/name: rc-dev } }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: server
+          image: ${IMAGE}
+          env:
+            - { name: DAC_PUBLIC_URL, value: "http://localhost:8080" }
+            - { name: DAC_OWNER_TOKEN, valueFrom: { secretKeyRef: { name: rc-dev-owner, key: token } } }
+          ports: [{ name: http, containerPort: 8080 }]
+          readinessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 3 }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: data, mountPath: /data }]
+      volumes: [{ name: data, emptyDir: {} }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: rc-dev, labels: { app.kubernetes.io/name: rc-dev } }
+spec:
+  selector: { app.kubernetes.io/name: rc-dev }
+  ports: [{ name: http, port: 8080, targetPort: http }]

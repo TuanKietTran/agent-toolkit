@@ -10,3 +10,4 @@ dist/
 .dev.vars
 *.log
 .node-data/
+.dac-server/

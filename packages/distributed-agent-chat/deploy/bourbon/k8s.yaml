@@ -1,0 +1,87 @@
+# Remote control coordinator on BOURBON's k3s, sandboxed: its own namespace, non-root with a read-only filesystem,
+# no cluster credentials, no host mounts, and no outbound network at all. deploy.ps1 fills in the two placeholders.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agents
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: { name: limits, namespace: agents }
+spec:
+  hard: { pods: "4", limits.cpu: "2", limits.memory: 768Mi, requests.storage: 2Gi }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: remote-control-data, namespace: agents }
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 1Gi } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: remote-control, namespace: agents, labels: { app: remote-control } }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: remote-control } }
+  template:
+    metadata: { labels: { app: remote-control } }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: server
+          image: __IMAGE__
+          imagePullPolicy: Never
+          env:
+            - { name: DAC_PUBLIC_URL, value: "__PUBLIC_URL__" }
+            - name: DAC_OWNER_TOKEN
+              valueFrom: { secretKeyRef: { name: remote-control-owner, key: token } }
+          ports: [{ name: http, containerPort: 8080 }]
+          readinessProbe: { httpGet: { path: /healthz, port: http } }
+          livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 30 }
+          resources:
+            requests: { cpu: 20m, memory: 64Mi }
+            limits: { cpu: "1", memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: data, persistentVolumeClaim: { claimName: remote-control-data } }
+        - { name: tmp, emptyDir: { sizeLimit: 64Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: remote-control, namespace: agents }
+spec:
+  selector: { app: remote-control }
+  ports: [{ name: http, port: 8080, targetPort: http }]
+---
+# In: only the proxy, Gatehouse's health probe and the node (kubelet probes). Out: nothing.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: remote-control, namespace: agents }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: traefik } }
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: gatehouse } }
+        - ipBlock: { cidr: 10.42.0.1/32 }
+      ports: [{ protocol: TCP, port: 8080 }]
+  egress: []

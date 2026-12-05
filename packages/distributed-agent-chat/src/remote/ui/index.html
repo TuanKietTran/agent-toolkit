@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#141415" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Remote control</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="preload" href="/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div id="gate" hidden></div>
+  <div id="app" hidden>
+    <aside id="sidebar" aria-label="Sessions and machines">
+      <header class="brand-row">
+        <a class="brand" href="#"><img src="/icon.svg" alt="" width="20" height="20">Remote control</a>
+        <button id="new" type="button" class="small" data-icon="plus" aria-label="New session">New</button>
+      </header>
+      <nav id="sessions" aria-label="Sessions"></nav>
+      <section id="machines-box" aria-labelledby="machines-title">
+        <h2 id="machines-title" class="section">Machines</h2>
+        <div id="machines"></div>
+      </section>
+      <footer id="tools">
+        <button id="phone" type="button" class="navrow" data-icon="smartphone">Open on phone</button>
+        <button id="notify" type="button" class="navrow" data-icon="bell">Notify me</button>
+        <button id="signout" type="button" class="navrow" data-icon="log-out">Sign out</button>
+      </footer>
+    </aside>
+    <main id="main">
+      <section id="home" aria-live="polite"></section>
+      <section id="session" hidden>
+        <header class="session-head">
+          <a class="back iconbtn" href="#" aria-label="All sessions" data-icon="arrow-left"></a>
+          <div class="heading"><h1 id="title"></h1><p id="subtitle"></p></div>
+          <span id="status" role="status"></span>
+          <button id="menu" type="button" class="iconbtn" aria-label="Session actions" data-icon="ellipsis"></button>
+        </header>
+        <div id="transcript" aria-live="polite"></div>
+        <form id="composer">
+          <p id="notice" class="problem" role="status"></p>
+          <div class="box">
+            <textarea id="prompt" rows="1" aria-label="Message" maxlength="100000"></textarea>
+            <button id="stop" type="button" class="small" data-icon="square" hidden>Stop</button>
+            <button id="send" type="submit" class="primary iconbtn" aria-label="Send" data-icon="arrow-up"></button>
+          </div>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="create" aria-labelledby="create-title">
+    <form id="create-form">
+      <h2 id="create-title">New session</h2>
+      <label class="field">Machine<select name="env" required></select></label>
+      <fieldset class="field"><legend>Agent</legend><div class="segmented" data-group="agent"></div></fieldset>
+      <label class="field" data-row="project">Project<select name="project"></select></label>
+      <fieldset class="field"><legend>Files</legend>
+        <div class="segmented">
+          <label><input type="radio" name="spawn" value="same-dir"><span>This folder</span></label>
+          <label><input type="radio" name="spawn" value="worktree"><span>New worktree</span></label>
+        </div>
+      </fieldset>
+      <fieldset class="field"><legend>Permissions</legend>
+        <div class="segmented">
+          <label><input type="radio" name="mode" value="default"><span>Ask first</span></label>
+          <label><input type="radio" name="mode" value="acceptEdits"><span>Accept edits</span></label>
+          <label><input type="radio" name="mode" value="plan"><span>Plan only</span></label>
+        </div>
+      </fieldset>
+      <label class="field">First message<textarea name="text" rows="3" placeholder="What should it do?"></textarea></label>
+      <p class="problem" role="alert"></p>
+      <div class="actions"><button type="button" data-close>Cancel</button><button class="primary" type="submit">Start</button></div>
+    </form>
+  </dialog>
+  <dialog id="sheet"></dialog>
+  <script src="/icons.js" defer></script>
+  <script src="/app.js" defer></script>
+</body>
+</html>
