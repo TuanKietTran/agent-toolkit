@@ -61,14 +61,6 @@ Appended to the system prompt for GPT models (file-tool-discipline).
 - Shell commands may still create compiler/build artifacts, dependency metadata, logs, PID files, and files under temporary directories.
 ```
 
-## continue-prompt
-
-Sent as a follow-up when a reply stopped on `length` (answer-floor).
-
-```text
-Your reply was cut off by the output limit. Continue exactly where it stopped: no repeats, no restart, no apology.
-```
-
 ## compact-instructions
 
 Instructions for every compaction (context-optimize).
