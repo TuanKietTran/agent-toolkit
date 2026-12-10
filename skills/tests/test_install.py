@@ -70,7 +70,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_discovery_and_missing_skill(self):
         names = installer.discover()
-        self.assertEqual(names, ["h1-orchestrator", "orchestrator-options"])
+        self.assertEqual(names, ["computer-use", "h1-orchestrator", "orchestrator-options"])
         with self.assertRaises(ValueError):
             installer.install(["not-a-skill"], "all", self.home)
 
