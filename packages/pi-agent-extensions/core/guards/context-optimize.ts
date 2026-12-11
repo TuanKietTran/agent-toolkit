@@ -133,6 +133,7 @@ export interface CompactionSettings {
   model?: string;
   maxCostRank?: number;
   thresholdPercent?: number;
+  thresholdTokens?: number;
 }
 
 function settingsPath(): string {
@@ -149,14 +150,18 @@ export function compactionSettings(): CompactionSettings {
     if (typeof raw.model === "string" && raw.model.trim()) out.model = raw.model.trim();
     if (typeof raw.maxCostRank === "number" && Number.isFinite(raw.maxCostRank) && raw.maxCostRank >= 1) out.maxCostRank = Math.floor(raw.maxCostRank);
     if (typeof raw.thresholdPercent === "number" && Number.isFinite(raw.thresholdPercent)) out.thresholdPercent = Math.min(99, Math.max(1, raw.thresholdPercent));
+    if (typeof raw.thresholdTokens === "number" && Number.isSafeInteger(raw.thresholdTokens) && raw.thresholdTokens > 0) out.thresholdTokens = raw.thresholdTokens;
     return out;
   } catch {
     return {};
   }
 }
 
-export function autoThresholdPercent(settings: CompactionSettings = compactionSettings()): number {
-  return settings.thresholdPercent ?? AUTO_THRESHOLD_PERCENT;
+export function autoThresholdPercent(settings: CompactionSettings = compactionSettings(), contextWindow?: number): number {
+  const percent = settings.thresholdPercent ?? AUTO_THRESHOLD_PERCENT;
+  if (!settings.thresholdTokens || !contextWindow || contextWindow <= 0) return percent;
+  // Never bypass the model-relative safety threshold on a smaller window.
+  return Math.min(percent, 100 * settings.thresholdTokens / contextWindow);
 }
 
 function updateStatus(ctx: ExtensionContext): void {
@@ -427,7 +432,7 @@ export default function contextOptimize(pi: ExtensionAPI) {
   const maybeAutoCompact = (ctx: ExtensionContext): void => {
     if (autoInFlight) return;
     const percent = ctx.getContextUsage()?.percent;
-    const threshold = autoThresholdPercent();
+    const threshold = autoThresholdPercent(compactionSettings(), ctx.model?.contextWindow);
     if (percent == null || percent < threshold || !ctx.isIdle()) return;
     autoInFlight = true;
     if (ctx.hasUI) ctx.ui.notify(noteAuto(percent, threshold), NOTE_INFO);

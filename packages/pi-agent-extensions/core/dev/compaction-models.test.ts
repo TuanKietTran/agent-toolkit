@@ -7,6 +7,7 @@ const { createLoader } = await import(loaderPath);
 const loader = await createLoader(import.meta.url);
 const {
   compactionCandidates,
+  autoThresholdPercent,
   compactionModels,
   recordCompactionFailure,
   resetCompactionFailures,
@@ -42,6 +43,12 @@ const ctxFor = (available: FakeModel[], hasConfiguredAuth?: AuthCheck): Extensio
 
 const keys = (models: readonly { provider: string; id: string }[]): string[] =>
   models.map((entry) => `${entry.provider}/${entry.id}`);
+
+test("a token threshold respects the model-relative safety threshold", () => {
+  assert.equal(autoThresholdPercent({ thresholdTokens: 500000 }, 1000000), 50);
+  assert.equal(autoThresholdPercent({ thresholdTokens: 500000 }, 65536), 80);
+  assert.equal(autoThresholdPercent({ thresholdTokens: 500000 }, undefined), 80);
+});
 const select = (available: FakeModel[], options: Options = {}, hasConfiguredAuth?: AuthCheck): string[] =>
   keys(compactionModels(ctxFor(available, hasConfiguredAuth), { settings: {}, ...options }));
 const candidates = (available: FakeModel[], options: Options = {}, hasConfiguredAuth?: AuthCheck) =>
