@@ -8,6 +8,7 @@ const loader = await createLoader(import.meta.url);
 const {
   compactionCandidates,
   autoThresholdPercent,
+  autoCompactBackoffBlocked,
   compactionModels,
   recordCompactionFailure,
   resetCompactionFailures,
@@ -16,7 +17,6 @@ const {
 interface FakeModel {
   provider: string;
   id: string;
-  cost?: { input: number; output: number };
   contextWindow?: number;
   maxTokens?: number;
 }
@@ -28,16 +28,20 @@ const model = (provider: string, id: string, extra: Partial<FakeModel> = {}): Fa
   maxTokens: 8192,
   ...extra,
 });
-const priced = (provider: string, id: string, input: number, output: number = input): FakeModel =>
-  model(provider, id, { cost: { input, output } });
 
 type Options = Parameters<typeof compactionModels>[1];
 type AuthCheck = (model: FakeModel) => boolean;
 
-const ctxFor = (available: FakeModel[], hasConfiguredAuth?: AuthCheck): ExtensionContext => ({
+interface CtxOptions {
+  auth?: AuthCheck;
+  session?: FakeModel | null;
+}
+
+const ctxFor = (available: FakeModel[], options: CtxOptions = {}): ExtensionContext => ({
+  model: options.session ?? undefined,
   modelRegistry: {
     getAvailable: () => available,
-    ...(hasConfiguredAuth ? { hasConfiguredAuth } : {}),
+    ...(options.auth ? { hasConfiguredAuth: options.auth } : {}),
   },
 } as unknown as ExtensionContext);
 
@@ -49,51 +53,41 @@ test("a token threshold respects the model-relative safety threshold", () => {
   assert.equal(autoThresholdPercent({ thresholdTokens: 500000 }, 65536), 80);
   assert.equal(autoThresholdPercent({ thresholdTokens: 500000 }, undefined), 80);
 });
-const select = (available: FakeModel[], options: Options = {}, hasConfiguredAuth?: AuthCheck): string[] =>
-  keys(compactionModels(ctxFor(available, hasConfiguredAuth), { settings: {}, ...options }));
-const candidates = (available: FakeModel[], options: Options = {}, hasConfiguredAuth?: AuthCheck) =>
-  compactionCandidates(ctxFor(available, hasConfiguredAuth), { settings: {}, ...options });
 
-test("candidates are ranked cheapest first; unpriced models rank last", () => {
+const select = (available: FakeModel[], options: Options = {}, ctxOptions: CtxOptions = {}): string[] =>
+  keys(compactionModels(ctxFor(available, ctxOptions), { settings: {}, ...options }));
+const candidates = (available: FakeModel[], options: Options = {}, ctxOptions: CtxOptions = {}) =>
+  compactionCandidates(ctxFor(available, ctxOptions), { settings: {}, ...options });
+
+test("the session model summarises by default; other available models are failover", () => {
   resetCompactionFailures();
-  assert.deepEqual(select([
-    priced("p-expensive", "e", 10),
-    model("p-unpriced", "u"),
-    priced("p-mid", "m", 5),
-    priced("p-cheap", "c", 1),
-  ]), ["p-cheap/c", "p-mid/m", "p-expensive/e", "p-unpriced/u"]);
+  const session = model("p-sess", "s");
+  const available = [model("p-a", "a"), session, model("p-b", "b")];
+  assert.deepEqual(select(available, {}, { session }), ["p-sess/s", "p-a/a", "p-b/b"]);
 });
 
-test("equal cost ties break toward the larger context window", () => {
-  resetCompactionFailures();
-  assert.deepEqual(select([
-    model("aaa", "small-window", { cost: { input: 5, output: 5 }, contextWindow: 100000 }),
-    model("zzz", "big-window", { cost: { input: 5, output: 5 }, contextWindow: 300000 }),
-  ]), ["zzz/big-window", "aaa/small-window"]);
-});
-
-test("no available providers selects nothing", () => {
+test("no session model and no available models selects nothing", () => {
   resetCompactionFailures();
   assert.deepEqual(select([]), []);
   assert.deepEqual(candidates([]), []);
 });
 
-test("a cheaper model without configured auth falls through to the next candidate", () => {
+test("a candidate without configured auth falls through to the next one", () => {
   resetCompactionFailures();
-  const available = [priced("noauth", "cheap", 1), priced("authed", "next", 2)];
+  const available = [model("noauth", "n"), model("authed", "a")];
   const auth: AuthCheck = (entry) => entry.provider !== "noauth";
-  assert.deepEqual(select(available, {}, auth), ["authed/next"]);
-  const rejected = candidates(available, {}, auth).find((candidate) => candidate.model.provider === "noauth");
+  assert.deepEqual(select(available, {}, { auth }), ["authed/a"]);
+  const rejected = candidates(available, {}, { auth }).find((candidate) => candidate.model.provider === "noauth");
   assert.match(rejected?.reason ?? "", /no configured auth/);
 });
 
 test("a model that recently failed compaction is skipped until the cooldown expires", () => {
   resetCompactionFailures();
-  const cheap = priced("fail-cheap", "c", 1);
-  const next = priced("fail-next", "n", 2);
-  recordCompactionFailure(cheap, "429 quota", 1000);
-  assert.deepEqual(select([next, cheap], { now: 2000 }), ["fail-next/n"]);
-  assert.deepEqual(select([next, cheap], { now: 1000 + 300001 }), ["fail-cheap/c", "fail-next/n"]);
+  const failed = model("fail", "f");
+  const next = model("next", "n");
+  recordCompactionFailure(failed, "429 quota", 1000);
+  assert.deepEqual(select([next, failed], { now: 2000 }), ["next/n"]);
+  assert.deepEqual(select([next, failed], { now: 1000 + 300001 }), ["next/n", "fail/f"]);
   resetCompactionFailures();
 });
 
@@ -106,21 +100,30 @@ test("a model whose context window cannot fit the transcript plus headroom is re
   assert.match(rejected?.reason ?? "", /insufficient headroom/);
 });
 
-test("settings compaction.model pins selection; maxCostRank caps it", () => {
+test("settings compaction.model pins the preferred summarizer with failover behind it", () => {
   resetCompactionFailures();
-  const available = [priced("p-cheap", "c", 1), priced("p-mid", "m", 5), priced("p-expensive", "e", 10)];
-  assert.deepEqual(select(available, { settings: { model: "p-mid/m" } }), ["p-mid/m"]);
-  assert.deepEqual(select(available, { settings: { model: "m" } }), ["p-mid/m"]);
-  assert.deepEqual(select(available, { settings: { maxCostRank: 2 } }), ["p-cheap/c", "p-mid/m"]);
-  const capped = candidates(available, { settings: { maxCostRank: 2 } }).find((candidate) => candidate.model.provider === "p-expensive");
-  assert.match(capped?.reason ?? "", /maxCostRank/);
+  const session = model("p-sess", "s");
+  const available = [model("p-pin", "p"), session, model("p-other", "o")];
+  assert.deepEqual(select(available, { settings: { model: "p-pin/p" } }, { session }), ["p-pin/p", "p-sess/s", "p-other/o"]);
+  assert.deepEqual(select(available, { settings: { model: "p" } }, { session }), ["p-pin/p", "p-sess/s", "p-other/o"]);
+  // A pin that is not available falls back to the session model.
+  assert.deepEqual(select(available, { settings: { model: "missing/m" } }, { session }), ["p-sess/s", "p-pin/p", "p-other/o"]);
 });
 
 test("duplicate registry entries are deduplicated", () => {
   resetCompactionFailures();
-  const dup = priced("dup", "d", 1);
+  const dup = model("dup", "d");
   assert.deepEqual(select([dup, dup]), ["dup/d"]);
   const ranked = candidates([dup, dup]);
   assert.equal(ranked.length, 2);
   assert.match(ranked[1]?.reason ?? "", /duplicate/);
+});
+
+test("auto-compact backs off while a compaction fails to shrink the context", () => {
+  const last = { at: 1000, tokensBefore: 40000 };
+  assert.equal(autoCompactBackoffBlocked(last, 39000, 2000), true);
+  assert.equal(autoCompactBackoffBlocked(last, 20000, 2000), false);
+  assert.equal(autoCompactBackoffBlocked(last, 39000, 1000 + 600001), false);
+  assert.equal(autoCompactBackoffBlocked(undefined, 39000, 2000), false);
+  assert.equal(autoCompactBackoffBlocked(last, null, 2000), false);
 });
