@@ -2,6 +2,10 @@
 
 A self-hostable chat coordinator for sending a user-authored turn to an explicitly selected coding-agent worker. It is not a managed multi-tenant service. The coordinator stores room history; provider authentication and execution remain on worker machines.
 
+## Remote control
+
+To drive Claude Code, Codex and Pi on your own machines from a browser or phone (approvals, questions, stop, worktrees), see [docs/REMOTE-CONTROL.md](docs/REMOTE-CONTROL.md). It is a separate server and command (`dac`) in `src/remote/`; the rest of this page describes the room-based coordinator.
+
 ## Status and evidence
 
 | Capability | Verified status / boundary |

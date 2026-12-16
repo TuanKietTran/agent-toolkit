@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""muse-pool: pick/list/health-check muse-proxy pool endpoints.
+
+Pool entries live in ~/.pi/agent/muse-proxy.json under "endpoints":
+  [{"name", "baseUrl", "apiKey"}]
+If "endpoints" is missing, the top-level baseUrl/apiKey is the single
+endpoint named "g1".
+
+The config file is read-only here; it is never written. apiKey values
+are never printed.
+
+Subcommands:
+  list          name and baseUrl per endpoint (never keys)
+  health        GET <root>/health and GET <root>/v1/models per endpoint
+  pick          next healthy endpoint, round-robin
+  env [NAME]    PI_MUSE_PROXY_ENDPOINT=<NAME or pick>
+  spawn-prefix  env PI_MUSE_PROXY_ENDPOINT=<pick>
+
+<root> is baseUrl with a trailing "/v1" stripped, so a baseUrl of
+http://host:8766/v1 gives health at http://host:8766/health and
+models at http://host:8766/v1/models. A baseUrl without /v1 works
+the same way.
+"""
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+CONFIG = Path.home() / ".pi" / "agent" / "muse-proxy.json"
+TIMEOUT = 8  # seconds, per request
+
+
+def fail(msg):
+    print(f"muse-pool: {msg}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def load_endpoints():
+    try:
+        data = json.loads(CONFIG.read_text())
+    except FileNotFoundError:
+        fail(f"config not found: {CONFIG}")
+    except (OSError, json.JSONDecodeError) as exc:
+        fail(f"cannot read config {CONFIG}: {exc}")
+    if not isinstance(data, dict):
+        fail(f"config {CONFIG} is not a JSON object")
+    if "endpoints" in data:
+        raw = data["endpoints"]
+        if not isinstance(raw, list) or not raw:
+            fail(f"config {CONFIG}: endpoints must be a non-empty list")
+    else:
+        raw = [{"name": "g1", "baseUrl": data.get("baseUrl"), "apiKey": data.get("apiKey")}]
+    endpoints = []
+    seen = set()
+    for entry in raw:
+        if not isinstance(entry, dict):
+            fail(f"config {CONFIG}: each endpoint must be an object")
+        name = entry.get("name")
+        base_url = entry.get("baseUrl")
+        api_key = entry.get("apiKey")
+        if not isinstance(name, str) or not name:
+            fail(f"config {CONFIG}: endpoint missing a non-empty name")
+        if name in seen:
+            fail(f"config {CONFIG}: duplicate endpoint name {name!r}")
+        seen.add(name)
+        if not isinstance(base_url, str) or not base_url:
+            fail(f"config {CONFIG}: endpoint {name!r} missing baseUrl")
+        if not isinstance(api_key, str) or not api_key:
+            fail(f"config {CONFIG}: endpoint {name!r} missing apiKey")
+        endpoints.append({"name": name, "baseUrl": base_url.rstrip("/"), "apiKey": api_key})
+    return endpoints
+
+
+def has_endpoints_list():
+    try:
+        data = json.loads(CONFIG.read_text())
+    except (OSError, json.JSONDecodeError):
+        return False
+    return isinstance(data, dict) and "endpoints" in data
+
+
+def root_url(base_url):
+    root = base_url.rstrip("/")
+    if root.endswith("/v1"):
+        root = root[: -len("/v1")]
+    return root
+
+
+def _get(url, api_key):
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        resp.read()
+        return resp.status
+
+
+def check_endpoint(endpoint):
+    """Return (ok, ms, error). ok only if both health and models return 2xx."""
+    root = root_url(endpoint["baseUrl"])
+    start = time.monotonic()
+    error = None
+    try:
+        for url in (f"{root}/health", f"{root}/v1/models"):
+            status = _get(url, endpoint["apiKey"])
+            if not 200 <= status < 300:
+                error = f"{url} returned HTTP {status}"
+                break
+    except urllib.error.HTTPError as exc:
+        error = f"{exc.url} returned HTTP {exc.code}"
+    except urllib.error.URLError as exc:
+        error = str(exc.reason) if exc.reason else str(exc)
+    except (TimeoutError, OSError) as exc:
+        error = str(exc)
+    ms = int((time.monotonic() - start) * 1000)
+    return error is None, ms, error
+
+
+def counter_path():
+    state_home = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(state_home) / "muse-pool" / "counter"
+
+
+def read_counter():
+    try:
+        return int(counter_path().read_text().strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def write_counter(value):
+    path = counter_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"{value}\n")
+
+
+def pick_healthy(endpoints):
+    healthy = []
+    for endpoint in endpoints:
+        ok, _ms, error = check_endpoint(endpoint)
+        if ok:
+            healthy.append(endpoint)
+        elif error:
+            print(f"muse-pool: {endpoint['name']} unhealthy: {error}", file=sys.stderr)
+    if not healthy:
+        fail("no healthy endpoints")
+    counter = read_counter()
+    chosen = healthy[counter % len(healthy)]
+    write_counter(counter + 1)
+    return chosen["name"]
+
+
+def main(argv):
+    if len(argv) < 2:
+        print("usage: muse-pool {list|health|pick|env [NAME]|spawn-prefix}", file=sys.stderr)
+        return 2
+    cmd = argv[1]
+    endpoints = load_endpoints()
+    if cmd == "list":
+        if len(argv) != 2:
+            print("usage: muse-pool list", file=sys.stderr)
+            return 2
+        for endpoint in endpoints:
+            print(f"{endpoint['name']} {endpoint['baseUrl']}")
+        return 0
+    if cmd == "health":
+        if len(argv) != 2:
+            print("usage: muse-pool health", file=sys.stderr)
+            return 2
+        all_ok = True
+        for endpoint in endpoints:
+            ok, ms, error = check_endpoint(endpoint)
+            print(f"{endpoint['name']} {'ok' if ok else 'fail'} {ms}ms")
+            if not ok:
+                all_ok = False
+                if error:
+                    print(f"muse-pool: {endpoint['name']}: {error}", file=sys.stderr)
+        return 0 if all_ok else 1
+    if cmd == "pick":
+        if len(argv) != 2:
+            print("usage: muse-pool pick", file=sys.stderr)
+            return 2
+        print(pick_healthy(endpoints))
+        return 0
+    if cmd == "env":
+        if len(argv) > 3:
+            print("usage: muse-pool env [NAME]", file=sys.stderr)
+            return 2
+        if not has_endpoints_list():
+            return 0
+        if len(argv) == 3:
+            name = argv[2]
+            if name not in {e["name"] for e in endpoints}:
+                fail(f"unknown endpoint {name!r}")
+        else:
+            name = pick_healthy(endpoints)
+        print(f"PI_MUSE_PROXY_ENDPOINT={name}")
+        return 0
+    if cmd == "spawn-prefix":
+        if len(argv) != 2:
+            print("usage: muse-pool spawn-prefix", file=sys.stderr)
+            return 2
+        if not has_endpoints_list():
+            print("env")
+            return 0
+        print(f"env PI_MUSE_PROXY_ENDPOINT={pick_healthy(endpoints)}")
+        return 0
+    print(f"usage: muse-pool {{list|health|pick|env [NAME]|spawn-prefix}}: unknown subcommand {cmd!r}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
