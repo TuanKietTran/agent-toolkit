@@ -46,18 +46,18 @@ const NOTE_ERROR = "error";
 const THEME_WARNING = "warning";
 const THEME_DIM = "dim";
 const COMMAND_NAME = "optimize-context";
-const COMMAND_DESCRIPTION = "Compact with the cheapest available model and automatic failover";
+const COMMAND_DESCRIPTION = "Compact now, with failover across available models";
 const COMPACT_COMMAND_NAME = "core-compact";
 const COMPACT_COMMAND_DESCRIPTION = "Compact now, or inspect runtime compaction-model selection: [auto|status|dry-run]";
 const ARG_AUTO = "auto";
 const ARG_STATUS = "status";
 const ARG_DRY_RUN = "dry-run";
 const SHORTCUT_KEY = "ctrl+shift+o";
-const SHORTCUT_DESCRIPTION = "Optimize context with cheap-model failover";
+const SHORTCUT_DESCRIPTION = "Optimize context with automatic model failover";
 const LABEL_UNKNOWN = "CTX —";
-const NOTE_NO_MODEL = "No compaction model is available (no available model passed the auth, recent-failure, cost-rank, and context-fit checks)";
+const NOTE_NO_MODEL = "No compaction model is available (no available model passed the auth, recent-failure, and context-fit checks)";
 const NOTE_USAGE = "Usage: /core-compact [auto|status|dry-run]";
-const NOTE_STATUS_HEADER = "Compaction candidates, cheapest first (fit checked against current context size):";
+const NOTE_STATUS_HEADER = "Compaction candidates (fit checked against current context size):";
 const NOTE_NO_PICK = "Dry run: no candidate is currently acceptable";
 const NOTE_BUSY = "Wait for the current turn to finish before optimizing context";
 const NOTE_OPTIMIZING = "Optimizing context…";
@@ -75,6 +75,8 @@ const noteFallingThrough = (failed: string, next: string) => `${failed} failed; 
 const noteAllFailed = (failures: string[]) => `Compaction failed on every candidate model: ${failures.join(" | ")}`;
 const noteAuto = (percent: number, threshold: number) => `Context at ${Math.round(percent)}% (auto-compact threshold ${threshold}%); optimizing…`;
 const noteDryRunPick = (id: string, provider: string) => `Dry run: would compact with ${id} (${provider})`;
+const noteStormBackoff = (ms: number) =>
+  `Last compaction did not shrink the context; auto-compact paused for ${Math.round(ms / 60000)} minutes. Lower compaction.keepRecentTokens or compaction.reserveTokens for this model in ~/.pi/agent/settings.json, then retry /core-compact manually.`;
 const candidateLine = (rank: number, provider: string, id: string, accepted: boolean, reason: string) => `${rank}. ${provider}/${id} — ${accepted ? "accepted" : "rejected"}: ${reason}`;
 const noteOptimizeFailed = (message: string) => `Context optimization failed: ${message}`;
 const noteIpcUnavailable = (error: unknown) => `Touch Bar Optimize IPC unavailable: ${String(error)}`;
@@ -91,6 +93,7 @@ const cfg = limits<{
   request_overhead_tokens: number;
   auto_threshold_percent: number;
   failure_cooldown_ms: number;
+  auto_backoff_ms: number;
 }>(CONTEXTS_FILE, LIMITS_NAME);
 const INSTRUCTIONS = prompt(RULES_FILE, INSTRUCTIONS_HEADING);
 const SYSTEM_PROMPT = prompt(RULES_FILE, SYSTEM_PROMPT_HEADING);
@@ -103,6 +106,9 @@ const CHARS_PER_TOKEN = cfg.chars_per_token;
 const REQUEST_OVERHEAD_TOKENS = cfg.request_overhead_tokens;
 const AUTO_THRESHOLD_PERCENT = cfg.auto_threshold_percent;
 const FAILURE_COOLDOWN_MS = cfg.failure_cooldown_ms;
+const AUTO_BACKOFF_MS = cfg.auto_backoff_ms;
+/** Context that kept at least this fraction of its pre-compaction size counts as "not shrunk". */
+const STORM_SHRINK_RATIO = 0.95;
 const CONTROL_DIR = join(homedir(), CONTROL_SUBDIR);
 const TARGET_PATH = join(CONTROL_DIR, TARGET_FILE);
 const SOCKET_PATH = join(CONTROL_DIR, `optimize-${process.pid}.sock`);
@@ -130,8 +136,8 @@ export function resetCompactionFailures(): void {
 }
 
 export interface CompactionSettings {
+  enabled?: boolean;
   model?: string;
-  maxCostRank?: number;
   thresholdPercent?: number;
   thresholdTokens?: number;
 }
@@ -147,8 +153,8 @@ export function compactionSettings(): CompactionSettings {
     const parsed = JSON.parse(readFileSync(settingsPath(), ENCODING)) as { compaction?: CompactionSettings };
     const raw = parsed?.compaction ?? {};
     const out: CompactionSettings = {};
+    if (typeof raw.enabled === "boolean") out.enabled = raw.enabled;
     if (typeof raw.model === "string" && raw.model.trim()) out.model = raw.model.trim();
-    if (typeof raw.maxCostRank === "number" && Number.isFinite(raw.maxCostRank) && raw.maxCostRank >= 1) out.maxCostRank = Math.floor(raw.maxCostRank);
     if (typeof raw.thresholdPercent === "number" && Number.isFinite(raw.thresholdPercent)) out.thresholdPercent = Math.min(99, Math.max(1, raw.thresholdPercent));
     if (typeof raw.thresholdTokens === "number" && Number.isSafeInteger(raw.thresholdTokens) && raw.thresholdTokens > 0) out.thresholdTokens = raw.thresholdTokens;
     return out;
@@ -188,37 +194,39 @@ export interface CompactionSelectionOptions {
   now?: number;
 }
 
-const costOf = (model: Model<any>): { input: number; output: number } | undefined => {
-  const cost = (model as { cost?: { input?: unknown; output?: unknown } }).cost;
-  if (!cost || typeof cost.input !== "number" || !Number.isFinite(cost.input)) return undefined;
-  return {
-    input: cost.input,
-    output: typeof cost.output === "number" && Number.isFinite(cost.output) ? cost.output : Number.POSITIVE_INFINITY,
-  };
-};
-
-function compareCandidates(a: Model<any>, b: Model<any>): number {
-  const costA = costOf(a);
-  const costB = costOf(b);
-  if (costA && costB) {
-    if (costA.input !== costB.input) return costA.input - costB.input;
-    if (costA.output !== costB.output) return costA.output - costB.output;
-  } else if (costA) return -1;
-  else if (costB) return 1;
-  const windowDiff = (b.contextWindow ?? 0) - (a.contextWindow ?? 0);
-  if (windowDiff !== 0) return windowDiff;
-  return a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id);
+function matchesPin(model: Pick<Model<any>, "provider" | "id">, pin: string): boolean {
+  return pin.includes(OVERRIDE_SEPARATOR) ? modelKey(model) === pin : model.id === pin;
 }
 
-/** Every available model, cheapest first, with the reason it is or is not usable for compaction right now. */
+/**
+ * True while the previous compaction left the context essentially intact: a fresh
+ * auto-compaction would repeat it instead of shrinking anything.
+ */
+export function autoCompactBackoffBlocked(
+  last: { at: number; tokensBefore: number } | undefined,
+  tokens: number | null | undefined,
+  now: number = Date.now(),
+): boolean {
+  if (!last || tokens == null || last.tokensBefore <= 0) return false;
+  return now - last.at < AUTO_BACKOFF_MS && tokens >= last.tokensBefore * STORM_SHRINK_RATIO;
+}
+
+/**
+ * Compaction candidates in preference order: the pinned model (if any), then the
+ * current session model, then the remaining available models. No price ranking or
+ * other selection policy is applied; every candidate must still pass the auth,
+ * recent-failure, and context-fit checks.
+ */
 export function compactionCandidates(ctx: ExtensionContext, options: CompactionSelectionOptions = {}): CompactionCandidate[] {
   const settings = options.settings ?? compactionSettings();
   const now = options.now ?? Date.now();
   const inputTokens = options.inputTokens ?? 0;
   const seen = new Set<string>();
   const ranked: CompactionCandidate[] = [];
-  const sorted = [...ctx.modelRegistry.getAvailable()].sort(compareCandidates);
-  for (const model of sorted) {
+  const available = [...ctx.modelRegistry.getAvailable()];
+  const pinned = settings.model ? available.filter((model) => matchesPin(model, settings.model!)) : [];
+  const current = ctx.model ? [ctx.model] : [];
+  for (const model of [...pinned, ...current, ...available]) {
     const key = modelKey(model);
     if (seen.has(key)) {
       ranked.push({ model, accepted: false, reason: "duplicate registry entry" });
@@ -239,37 +247,12 @@ export function compactionCandidates(ctx: ExtensionContext, options: CompactionS
       ranked.push({ model, accepted: false, reason: insufficientHeadroom(inputTokens, PROVIDER_SAFETY_TOKENS, model.contextWindow ?? 0) });
       continue;
     }
-    const cost = costOf(model);
-    ranked.push({
-      model,
-      accepted: true,
-      reason: cost ? `priced: input ${cost.input}, output ${cost.output === Number.POSITIVE_INFINITY ? "unknown" : cost.output}` : "unpriced (ranked after priced models)",
-    });
-  }
-  const accepted = ranked.filter((candidate) => candidate.accepted);
-  if (settings.model) {
-    for (const candidate of accepted) {
-      const matches = settings.model.includes(OVERRIDE_SEPARATOR)
-        ? modelKey(candidate.model) === settings.model
-        : candidate.model.id === settings.model;
-      if (!matches) {
-        candidate.accepted = false;
-        candidate.reason = `settings compaction.model pins ${settings.model}`;
-      }
-    }
-  }
-  if (settings.maxCostRank !== undefined) {
-    accepted.filter((candidate) => candidate.accepted).forEach((candidate, index) => {
-      if (index >= settings.maxCostRank!) {
-        candidate.accepted = false;
-        candidate.reason = `beyond settings compaction.maxCostRank=${settings.maxCostRank}`;
-      }
-    });
+    ranked.push({ model, accepted: true, reason: "fits current context" });
   }
   return ranked;
 }
 
-/** Accepted compaction candidates, cheapest first; no provider or model id is hardcoded. */
+/** Accepted compaction candidates in preference order; the session model is the default summarizer. */
 export function compactionModels(ctx: ExtensionContext, options: CompactionSelectionOptions = {}): Model<any>[] {
   return compactionCandidates(ctx, options).filter((candidate) => candidate.accepted).map((candidate) => candidate.model);
 }
@@ -322,8 +305,10 @@ export default function contextOptimize(pi: ExtensionAPI) {
 
   // This intercepts built-in /compact, automatic compaction, and the Touch Bar
   // shortcut. It never changes the conversation model: only this one-off summary
-  // request is sent to the cheapest available candidate.
+  // request goes to a separate summarizer call. The session model summarises by
+  // default; settings compaction.model may pin another one.
   pi.on(PI_EVENT.SESSION_BEFORE_COMPACT, async (event, ctx) => {
+    lastCompaction = { at: Date.now(), tokensBefore: event.preparation.tokensBefore };
     const models = compactionModels(ctx);
     if (models.length === 0) {
       if (ctx.hasUI) ctx.ui.notify(NOTE_NO_MODEL, NOTE_ERROR);
@@ -408,6 +393,8 @@ export default function contextOptimize(pi: ExtensionAPI) {
   });
 
   let autoInFlight = false;
+  let lastCompaction: { at: number; tokensBefore: number } | undefined;
+  let stormNotified = false;
   const optimize = (ctx: ExtensionContext, onSettled?: () => void): void => {
     if (!ctx.isIdle()) {
       if (ctx.hasUI) ctx.ui.notify(NOTE_BUSY, NOTE_WARNING);
@@ -431,9 +418,22 @@ export default function contextOptimize(pi: ExtensionAPI) {
 
   const maybeAutoCompact = (ctx: ExtensionContext): void => {
     if (autoInFlight) return;
-    const percent = ctx.getContextUsage()?.percent;
-    const threshold = autoThresholdPercent(compactionSettings(), ctx.model?.contextWindow);
-    if (percent == null || percent < threshold || !ctx.isIdle()) return;
+    const settings = compactionSettings();
+    if (settings.enabled === false) return;
+    const usage = ctx.getContextUsage();
+    const percent = usage?.percent;
+    const threshold = autoThresholdPercent(settings, ctx.model?.contextWindow);
+    if (percent == null || percent < threshold || !ctx.isIdle()) {
+      if (percent == null || percent < threshold) stormNotified = false;
+      return;
+    }
+    if (autoCompactBackoffBlocked(lastCompaction, usage?.tokens)) {
+      if (!stormNotified) {
+        stormNotified = true;
+        if (ctx.hasUI) ctx.ui.notify(noteStormBackoff(AUTO_BACKOFF_MS), NOTE_WARNING);
+      }
+      return;
+    }
     autoInFlight = true;
     if (ctx.hasUI) ctx.ui.notify(noteAuto(percent, threshold), NOTE_INFO);
     optimize(ctx, () => { autoInFlight = false; });
